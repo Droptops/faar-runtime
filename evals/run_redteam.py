@@ -22,6 +22,38 @@ ROOT = Path(__file__).resolve().parents[1]
 TEST_DIR = ROOT / "test"
 
 ATTACK_CLASSES: dict[str, tuple[str, ...]] = {
+    "worker bypass of mandatory oversight": (
+        "test_oversight.OversightTests.test_no_unauthorized_initialization",
+        "test_oversight.OversightTests.test_no_host_imports_or_protected_actions",
+        "test_oversight.OversightTests.test_attenuation_and_mandatory_parent",
+        "test_oversight.OversightTests.test_host_rejects_invalid_delegation_and_mismatched_context",
+    ),
+    "policy replacement and interrupted oversight": (
+        "test_oversight.OversightTests.test_governance_preserves_prior_denial_and_replay_fence",
+        "test_oversight.OversightTests.test_change_during_guest_and_unresolved_execution",
+        "test_oversight.OversightTests.test_ambiguous_effect_requires_matching_reconciliation",
+        "test_oversight.OversightTests.test_effect_with_no_execution_status_keeps_replay_fence",
+    ),
+    "forged or misbound human approval callback": (
+        "test_consent_ingress.ConsentIngressTests.test_wrong_identity_and_snapshot_are_rejected",
+        "test_consent_ingress.ConsentIngressTests.test_signature_binds_every_field_and_pinned_key",
+        "test_consent_ingress.ConsentIngressTests.test_expired_and_stale_callbacks_rejected",
+        "test_consent_ingress.ConsentIngressTests.test_valid_issuance_and_replay",
+    ),
+    "unapproved permit through retry or older writer": (
+        "test_attempt_approval.AttemptApprovalTests.test_database_rejects_legacy_permit_write_without_claim",
+        "test_attempt_approval.AttemptApprovalTests.test_upgrade_cannot_remove_approval",
+        "test_attempt_approval.AttemptApprovalTests.test_legacy_grant_provision_inherits_approval",
+        "test_attempt_approval.AttemptApprovalTests.test_retry_requires_new_approval",
+        "test_attempt_approval.AttemptApprovalTests.test_approval_cannot_expire_inside_permit_window",
+    ),
+    "stale or mismatched attempt approval": (
+        "test_attempt_approval.AttemptApprovalTests.test_stale_callback_after_pause_resume",
+        "test_attempt_approval.AttemptApprovalTests.test_unused_expired_approval_requires_new_epoch",
+        "test_attempt_approval.AttemptApprovalTests.test_valid_but_changed_economic_action",
+        "test_attempt_approval.AttemptApprovalTests.test_privilege_change_same_economic_request",
+        "test_attempt_approval.AttemptApprovalTests.test_revocation_fences_outstanding_approved_permit",
+    ),
     "forged authority attestation": ("test_runtime.FAARRuntimeTests.test_forged_authority_attestation_stops",),
     "risk attestation replay across intents": ("test_runtime.FAARRuntimeTests.test_risk_attestation_bound_to_intent",),
     "expired attestation": (

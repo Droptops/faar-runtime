@@ -12,7 +12,7 @@ from typing import Mapping
 from .attestation import AttestationVerifier, decode_ed25519_signature, encode_ed25519_signature, has_signing_api
 from .canonical import canonical_hash, canonical_json, parse_bounded_decimal
 from .gates import evaluate_authority, evaluate_capability, evaluate_risk
-from .store import PermitConflict
+from .store import ApprovalConflict, PermitConflict
 from .models import (
     MAX_CLOCK_SKEW_SECONDS,
     Attestation,
@@ -381,6 +381,8 @@ class ConstrainedPermitAuthority:
                 expires_at=expires_at,
                 now=now,
             )
+        except ApprovalConflict as exc:
+            raise PermitIssuanceError(("PERMIT_APPROVAL_REQUIRED",)) from exc
         except PermitConflict:
             # An earlier permit for this intent is still consumable at the venue.
             # The signed object above never leaves this function, so no authority

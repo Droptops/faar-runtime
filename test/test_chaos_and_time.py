@@ -3,7 +3,6 @@ red team: anchor ordering under crashes, lease liveness, datastore busy errors,
 trailing-window truncation, unbounded time limits, naive clocks."""
 from __future__ import annotations
 
-import fcntl
 import os
 import sqlite3
 import threading
@@ -12,6 +11,16 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from unittest.mock import patch
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 from faar.adapters import AmbiguousExecution
 from faar.anchor import AnchorUnavailable, FileAuthorityAnchor, InMemoryAuthorityAnchor
@@ -112,7 +121,10 @@ class AnchorOrderingTests(unittest.TestCase):
         store = SQLiteIntentStore(temp_path(self), authority_anchor=anchor)
         store.provision_grant(grant(), canonical_hash(grant()))
         holder = os.open(anchor_path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(holder, fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+        else:
+            msvcrt.locking(holder, msvcrt.LK_NBLCK, 1)
         try:
             started = time.monotonic()
             with self.assertRaises(AnchorUnavailable):
@@ -127,9 +139,27 @@ class AnchorOrderingTests(unittest.TestCase):
             FileAuthorityAnchor(anchor_path, lock_timeout_seconds=0.2)
             self.assertLess(time.monotonic() - started, 0.5)
         finally:
-            fcntl.flock(holder, fcntl.LOCK_UN)
+            if fcntl is not None:
+                fcntl.flock(holder, fcntl.LOCK_UN)
+            else:
+                os.lseek(holder, 0, os.SEEK_SET)
+                msvcrt.locking(holder, msvcrt.LK_UNLCK, 1)
             os.close(holder)
             store.close()
+
+    def test_anchor_fails_closed_without_a_lock_backend(self):
+        anchor = FileAuthorityAnchor(temp_path(self, ".anchor.json"))
+        with patch("faar.anchor.fcntl", None), patch("faar.anchor.msvcrt", None):
+            with self.assertRaises(AnchorUnavailable):
+                anchor.high_water("grant:test", 1)
+
+    def test_anchor_fails_closed_on_lock_error(self):
+        anchor = FileAuthorityAnchor(temp_path(self, ".anchor.json"))
+        backend = fcntl if fcntl is not None else msvcrt
+        method = "flock" if fcntl is not None else "locking"
+        with patch.object(backend, method, side_effect=OSError(5, "lock failure")):
+            with self.assertRaisesRegex(AnchorUnavailable, "cannot acquire"):
+                anchor.high_water("grant:test", 1)
 
 
 class LeaseAndBusyStoreTests(unittest.TestCase):

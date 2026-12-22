@@ -1,5 +1,8 @@
 # FAAR — Financial Agent Authority Router
 
+[SQLite per-attempt approval research](docs/ATTEMPT_APPROVAL.md) includes the trust assumptions, usage and regression checks.
+
+
 > **Models propose. FAAR authorizes. Deterministic executors act.**
 
 > [!CAUTION]

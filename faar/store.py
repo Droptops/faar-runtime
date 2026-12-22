@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from .anchor import AnchorMismatch, AnchorUnavailable, AnchorUnavailableAfterCommit, AuthorityAnchor, AuthorityRegression, regressed
-from .canonical import canonical_json, parse_bounded_decimal
+from .canonical import canonical_hash, canonical_json, parse_bounded_decimal
 from .models import CapabilityGrant, Intent, IntentState, MONETARY_PRIMITIVES, RiskSnapshot, MAX_EVIDENCE_BYTES
 
 GLOBAL_CONTROL_SCOPE = "global"
@@ -125,6 +125,10 @@ class AuthorityAnchorRequired(RuntimeError):
     """The database is bound to an authority anchor; an instance opened without one cannot consume or change authority."""
 
 
+class ApprovalConflict(RuntimeError):
+    """A trusted callback or permit claim does not match an open attempt."""
+
+
 class PermitConflict(RuntimeError):
     """A new permit would overlap a permit for the same intent that the venue can still consume."""
 
@@ -216,6 +220,13 @@ class SQLiteIntentStore:
             raise ValueError("evidence_key must be at least 16 bytes")
 
         self._conn = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
+        try:
+            self._initialize_sqlite()
+        except BaseException:
+            self._conn.close()
+            raise
+
+    def _initialize_sqlite(self) -> None:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         self._conn.execute("PRAGMA foreign_keys = ON")
@@ -234,6 +245,24 @@ class SQLiteIntentStore:
                 fence_counter INTEGER NOT NULL DEFAULT 0,
                 provisioned_at TEXT NOT NULL,
                 PRIMARY KEY(grant_id, version)
+            );
+            CREATE TABLE IF NOT EXISTS approval_policies (
+                grant_id TEXT NOT NULL, version INTEGER NOT NULL,
+                PRIMARY KEY(grant_id, version),
+                FOREIGN KEY(grant_id, version) REFERENCES grants(grant_id, version)
+            );
+            CREATE TRIGGER IF NOT EXISTS inherit_grant_approval
+            AFTER INSERT ON grants
+            WHEN EXISTS (SELECT 1 FROM approval_policies WHERE grant_id=NEW.grant_id)
+            BEGIN
+                INSERT INTO approval_policies(grant_id,version) VALUES(NEW.grant_id,NEW.version);
+            END;
+            CREATE TABLE IF NOT EXISTS attempt_approvals (
+                approval_id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, version INTEGER NOT NULL,
+                grant_epoch INTEGER NOT NULL, intent_id TEXT NOT NULL, intent_hash TEXT NOT NULL,
+                attempt INTEGER NOT NULL, expires_at TEXT NOT NULL, permit_id TEXT UNIQUE,
+                UNIQUE(grant_id, version, grant_epoch, intent_id, attempt),
+                FOREIGN KEY(grant_id, version) REFERENCES approval_policies(grant_id, version)
             );
             CREATE TABLE IF NOT EXISTS usage_reservations (
                 intent_id TEXT PRIMARY KEY,
@@ -342,6 +371,18 @@ class SQLiteIntentStore:
                 voided_at TEXT,
                 UNIQUE(grant_id, grant_version, fence_token)
             );
+            CREATE TRIGGER IF NOT EXISTS require_approval_on_permit
+            BEFORE INSERT ON execution_permits
+            WHEN EXISTS (
+                SELECT 1 FROM approval_policies WHERE grant_id=NEW.grant_id AND version=NEW.grant_version
+            ) AND NOT EXISTS (
+                SELECT 1 FROM attempt_approvals
+                WHERE permit_id=NEW.permit_id AND intent_id=NEW.intent_id
+                  AND grant_id=NEW.grant_id AND version=NEW.grant_version AND grant_epoch=NEW.grant_epoch
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'PERMIT_APPROVAL_REQUIRED');
+            END;
             CREATE TABLE IF NOT EXISTS store_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
@@ -955,6 +996,24 @@ class SQLiteIntentStore:
 
     @staticmethod
     def _pid_alive(pid: int) -> bool:
+        if os.name == "nt":
+            # A POSIX signal-zero probe can terminate the target on Windows.
+            # A zero-timeout wait is read-only. Treat access denied as live.
+            import ctypes
+            from ctypes import wintypes
+
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            if not handle:
+                return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER for nonexistent PID
+            try:
+                return kernel.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0 means exited
+            finally:
+                kernel.CloseHandle(handle)
         try:
             os.kill(int(pid), 0)
         except ProcessLookupError:
@@ -990,8 +1049,12 @@ class SQLiteIntentStore:
             )
             return cur.rowcount == 1
 
-    def provision_grant(self, grant: CapabilityGrant, grant_hash: str) -> None:
-        """Provision an immutable grant version from a separate authority domain."""
+    def provision_grant(self, grant: CapabilityGrant, grant_hash: str, *, require_approval: bool = False) -> None:
+        """Provision a grant. Per-attempt approval is fixed at creation for SQLite."""
+        if type(require_approval) is not bool:
+            raise ValueError("require_approval must be boolean")
+        if require_approval and not isinstance(self._conn, sqlite3.Connection):
+            raise GrantConflict("attempt approvals require SQLite")
         payload = canonical_json(grant)
         self._require_anchor()
         with self.execution_guard(grant.grant_id, grant.version), self._lock:
@@ -1002,13 +1065,22 @@ class SQLiteIntentStore:
                     (grant.grant_id, grant.version),
                 ).fetchone()
                 if row is None:
+                    if (not require_approval and isinstance(self._conn, sqlite3.Connection)
+                            and self._conn.execute("SELECT 1 FROM approval_policies WHERE grant_id=? LIMIT 1",
+                                                   (grant.grant_id,)).fetchone()):
+                        raise GrantConflict("new versions cannot drop required approval")
                     self._conn.execute(
                         "INSERT INTO grants(grant_id,version,principal_id,grant_hash,grant_json,runtime_status,runtime_epoch,fence_counter,provisioned_at) VALUES(?,?,?,?,?,?,?,?,?)",
                         (grant.grant_id, grant.version, grant.principal_id, grant_hash, payload, grant.status.value, 1, 0, self._now()),
                     )
                 elif row["grant_hash"] != grant_hash or row["principal_id"] != grant.principal_id:
                     raise GrantConflict("grant_id/version already provisioned with a different principal or capability envelope")
+                elif self._requires_approval_locked(grant) != require_approval:
+                    raise GrantConflict("approval policy is immutable for this grant version")
                 if row is None:
+                    if require_approval and not self._requires_approval_locked(grant):
+                        self._conn.execute("INSERT INTO approval_policies(grant_id,version) VALUES(?,?)",
+                                           (grant.grant_id, grant.version))
                     # Anchor before commit: authority never exists in the datastore
                     # without its mark, so a crash or anchor failure here leaves the
                     # anchor ahead (fail closed), never behind (undetectable restore).
@@ -1017,6 +1089,84 @@ class SQLiteIntentStore:
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+
+    def _requires_approval_locked(self, grant: CapabilityGrant) -> bool:
+        return isinstance(self._conn, sqlite3.Connection) and self._conn.execute(
+            "SELECT 1 FROM approval_policies WHERE grant_id=? AND version=?",
+            (grant.grant_id, grant.version),
+        ).fetchone() is not None
+
+    def approve_attempt(
+        self, intent: Intent, grant: CapabilityGrant, *, approval_id: str,
+        attempt: int, epoch: int, expires_at: datetime,
+    ) -> None:
+        """Trusted control plane only. Use the exact snapshot displayed for consent.
+
+        Never derive the approved epoch, attempt or intent from a late callback's
+        current task. Pause/revoke the grant to invalidate outstanding approvals.
+        """
+        if not isinstance(approval_id, str) or not approval_id.strip() or len(approval_id) > 128:
+            raise ValueError("invalid approval id")
+        if (type(attempt) is not int or attempt < 1 or type(epoch) is not int or epoch < 1
+                or expires_at.utcoffset() is None):
+            raise ValueError("invalid attempt, epoch or expiry")
+        self._require_anchor()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if not self._requires_approval_locked(grant):
+                    raise ApprovalConflict("approval policy not provisioned")
+                active = self._conn.execute(
+                    "SELECT 1 FROM grants WHERE grant_id=? AND version=? AND principal_id=? "
+                    "AND grant_hash=? AND runtime_status='ACTIVE' AND runtime_epoch=?",
+                    (intent.grant_id, intent.grant_version, intent.principal_id, canonical_hash(grant), epoch),
+                ).fetchone()
+                current = self._conn.execute(
+                    "SELECT submission_count,intent_hash,state FROM intents WHERE intent_id=?", (intent.intent_id,)
+                ).fetchone()
+                digest = canonical_hash(intent)
+                if (not active or intent.actor_id != grant.actor_id
+                        or attempt != (1 if current is None else current["submission_count"] + 1)
+                        or (current and (current["intent_hash"] != digest or IntentState(current["state"]) in TERMINAL_STATES))):
+                    raise ApprovalConflict("stale or mismatched callback")
+                inserted = self._conn.execute(
+                    "INSERT INTO attempt_approvals(approval_id,grant_id,version,grant_epoch,intent_id,"
+                    "intent_hash,attempt,expires_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                    (approval_id, grant.grant_id, grant.version, epoch, intent.intent_id, digest,
+                     attempt, expires_at.isoformat()),
+                )
+                if not inserted.rowcount:
+                    raise ApprovalConflict("duplicate approval or attempt")
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def _claim_approval_locked(
+        self, intent: Intent, grant: CapabilityGrant, epoch: int, permit_id: str, expires_at: datetime | None,
+    ) -> None:
+        # One write transaction with permit recording. The intent hash includes
+        # metadata (even fields excluded from the sanitized execution request).
+        if not self._requires_approval_locked(grant):
+            return
+        row = self._conn.execute(
+            "SELECT a.approval_id,a.expires_at,a.attempt FROM attempt_approvals a "
+            "JOIN intents i ON i.intent_id=a.intent_id AND i.intent_hash=a.intent_hash "
+            "JOIN grants g ON g.grant_id=a.grant_id AND g.version=a.version "
+            "WHERE a.grant_id=? AND a.version=? AND a.grant_epoch=? AND a.intent_id=? "
+            "AND a.intent_hash=? AND a.permit_id IS NULL AND i.state=? AND i.submission_count=a.attempt "
+            "AND g.runtime_status='ACTIVE' AND g.runtime_epoch=a.grant_epoch AND g.grant_hash=?",
+            (grant.grant_id, grant.version, epoch, intent.intent_id, canonical_hash(intent),
+             IntentState.SUBMITTED.value, canonical_hash(grant)),
+        ).fetchone()
+        if row is None or expires_at is None or datetime.fromisoformat(row["expires_at"]) <= expires_at:
+            raise ApprovalConflict("missing, stale or short-lived approval")
+        self._conn.execute("UPDATE attempt_approvals SET permit_id=? WHERE approval_id=?",
+                           (permit_id, row["approval_id"]))
+        self._append_evidence_in_txn(intent.intent_id, intent.principal_id, "attempt_approval_claimed", {
+            "approval_id_hash": canonical_hash(row["approval_id"]), "attempt": row["attempt"],
+            "epoch": epoch, "permit_id": permit_id, "expires_at": row["expires_at"],
+        })
 
     # ---- external authority anchor -------------------------------------------------
 
@@ -1733,6 +1883,7 @@ class SQLiteIntentStore:
                     live = self._live_permits_locked(intent.intent_id, grant, now)
                     if live:
                         raise PermitConflict(f"intent {intent.intent_id} already has a live permit: {live[0]}")
+                self._claim_approval_locked(intent, grant, grant_epoch, permit_id, expires_at)
                 self._conn.execute(
                     "INSERT INTO execution_permits(permit_id,intent_id,principal_id,grant_id,grant_version,grant_epoch,fence_token,permit_hash,issued_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (
