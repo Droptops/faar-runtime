@@ -22,6 +22,18 @@ ROOT = Path(__file__).resolve().parents[1]
 TEST_DIR = ROOT / "test"
 
 ATTACK_CLASSES: dict[str, tuple[str, ...]] = {
+    "unapproved permit through retry or older writer": (
+        "test_attempt_approval.AttemptApprovalTests.test_database_rejects_legacy_permit_write_without_claim",
+        "test_attempt_approval.AttemptApprovalTests.test_upgrade_cannot_remove_approval",
+        "test_attempt_approval.AttemptApprovalTests.test_retry_requires_new_approval",
+        "test_attempt_approval.AttemptApprovalTests.test_approval_cannot_expire_inside_permit_window",
+    ),
+    "stale or mismatched attempt approval": (
+        "test_attempt_approval.AttemptApprovalTests.test_stale_callback_after_pause_resume",
+        "test_attempt_approval.AttemptApprovalTests.test_valid_but_changed_economic_action",
+        "test_attempt_approval.AttemptApprovalTests.test_privilege_change_same_economic_request",
+        "test_attempt_approval.AttemptApprovalTests.test_revocation_fences_outstanding_approved_permit",
+    ),
     "forged authority attestation": ("test_runtime.FAARRuntimeTests.test_forged_authority_attestation_stops",),
     "risk attestation replay across intents": ("test_runtime.FAARRuntimeTests.test_risk_attestation_bound_to_intent",),
     "expired attestation": (

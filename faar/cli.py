@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, closing
 import json
 import sqlite3
 import os
@@ -221,6 +222,16 @@ def main(argv=None) -> None:
 
 def _main(argv=None) -> None:
     args = build_parser().parse_args(argv)
+    with ExitStack() as stores:
+        _dispatch(args, stores)
+
+
+def _dispatch(args, stores: ExitStack) -> None:
+    def open_store(args, *, anchored=True, evidence_key=None):
+        store = (_open_store(args, evidence_key=evidence_key) if anchored
+                 else SQLiteIntentStore(args.db, evidence_key=evidence_key))
+        return stores.enter_context(closing(store))
+
     command = args.command
 
     if command == "hash-intent":
@@ -228,7 +239,7 @@ def _main(argv=None) -> None:
         return
 
     if command == "provision-grant":
-        store = _open_store(args)
+        store = open_store(args)
         grant = parse_grant(_load(args.grant))
         digest = canonical_hash(grant)
         store.provision_grant(grant, digest)
@@ -236,13 +247,13 @@ def _main(argv=None) -> None:
         return
 
     if command == "set-grant-status":
-        store = _open_store(args)
+        store = open_store(args)
         store.set_grant_status(args.principal_id, args.grant_id, args.grant_version, args.status)
         _emit({"grant_id": args.grant_id, "version": args.grant_version, "runtime_status": args.status})
         return
 
     if command == "inspect":
-        store = _open_store(args)
+        store = open_store(args)
         row = store.get(args.intent_id)
         payload = _stored(row)
         payload.update({"intent_hash": row.intent_hash, "created_at": row.created_at, "evidence": store.evidence(args.intent_id)})
@@ -251,7 +262,7 @@ def _main(argv=None) -> None:
 
     if command == "verify-evidence":
         key = _evidence_key(args)
-        store = SQLiteIntentStore(args.db, evidence_key=key)
+        store = open_store(args, anchored=False, evidence_key=key)
         status = store.evidence_status(args.intent_id)
         _emit({
             "intent_id": args.intent_id, "evidence_chain_valid": status["valid"], "status": status["status"],
@@ -262,7 +273,7 @@ def _main(argv=None) -> None:
     if command == "rebuild-evidence-head":
         if bool(args.all) == bool(args.intent_id):
             raise SystemExit("rebuild-evidence-head needs exactly one of --intent-id or --all")
-        store = SQLiteIntentStore(args.db, evidence_key=_evidence_key(args))
+        store = open_store(args, anchored=False, evidence_key=_evidence_key(args))
         if args.all:
             _emit({"outcomes": store.rebuild_evidence_heads(allow_empty=args.adopt_empty)})
             return
@@ -270,68 +281,68 @@ def _main(argv=None) -> None:
         return
 
     if command == "usage":
-        _emit(SQLiteIntentStore(args.db).usage(args.grant_id, args.grant_version))
+        _emit(open_store(args, anchored=False).usage(args.grant_id, args.grant_version))
         return
 
     if command == "held-usage":
-        _emit(SQLiteIntentStore(args.db).held_usage(principal_id=args.principal_id))
+        _emit(open_store(args, anchored=False).held_usage(principal_id=args.principal_id))
         return
 
     if command == "list-grants":
-        _emit(_open_store(args).list_grants(principal_id=args.principal_id))
+        _emit(open_store(args).list_grants(principal_id=args.principal_id))
         return
 
     if command == "list-intents":
-        rows = SQLiteIntentStore(args.db).list_intents(state=args.state, principal_id=args.principal_id, limit=args.limit)
+        rows = open_store(args, anchored=False).list_intents(state=args.state, principal_id=args.principal_id, limit=args.limit)
         _emit([_stored(r) for r in rows])
         return
 
     if command == "list-leases":
-        _emit(SQLiteIntentStore(args.db).list_leases())
+        _emit(open_store(args, anchored=False).list_leases())
         return
 
     if command == "clear-lease":
-        cleared = SQLiteIntentStore(args.db).clear_stale_intent_lease(args.intent_id, expected_owner_token=args.owner_token, force=args.force)
+        cleared = open_store(args, anchored=False).clear_stale_intent_lease(args.intent_id, expected_owner_token=args.owner_token, force=args.force)
         _emit({"intent_id": args.intent_id, "cleared": cleared})
         if not cleared:
             raise SystemExit(2)
         return
 
     if command == "halt":
-        store = _open_store(args)
+        store = open_store(args)
         fenced = store.halt(args.scope, reason=args.reason, allow_unprovisioned=args.allow_unprovisioned_principal)
         _emit({"scope": args.scope, "halted": True, "grant_versions_fenced": fenced})
         return
 
     if command == "resume":
-        store = _open_store(args)
+        store = open_store(args)
         store.resume(args.scope)
         _emit({"scope": args.scope, "halted": False})
         return
 
     if command == "controls":
-        _emit(SQLiteIntentStore(args.db).controls())
+        _emit(open_store(args, anchored=False).controls())
         return
 
     if command == "set-exposure-cap":
-        store = _open_store(args)
+        store = open_store(args)
         cap = None if args.clear else Decimal(str(args.max_usd))
         matched = store.set_exposure_cap(args.scope, cap, allow_unprovisioned=args.allow_unprovisioned_principal)
         _emit({"scope": args.scope, "max_turnover_usd": None if cap is None else format(cap, "f"), "grant_versions_in_scope": matched})
         return
 
     if command == "exposure-caps":
-        _emit(SQLiteIntentStore(args.db).exposure_caps())
+        _emit(open_store(args, anchored=False).exposure_caps())
         return
 
     if command == "revoke-after-restore":
-        store = _open_store(args)
+        store = open_store(args)
         epoch, fence = store.revoke_after_restore(args.grant_id, args.grant_version)
         _emit({"grant_id": args.grant_id, "version": args.grant_version, "runtime_status": "REVOKED", "runtime_epoch": epoch, "fence_counter": fence})
         return
 
     if command == "checkpoint":
-        ok = SQLiteIntentStore(args.db).checkpoint()
+        ok = open_store(args, anchored=False).checkpoint()
         _emit({"db": args.db, "checkpointed": ok})
         if not ok:
             raise SystemExit(2)
@@ -355,7 +366,7 @@ def _main(argv=None) -> None:
     # mock-run is intentionally self-contained and cannot be confused with a live
     # trust domain: fresh Ed25519 keys are generated per invocation and the only
     # adapter available here is MockVenue.
-    store = _open_store(args, evidence_key=_DEMO_EVIDENCE_KEY)
+    store = open_store(args, evidence_key=_DEMO_EVIDENCE_KEY)
     if args.demo_auto_provision:
         store.provision_grant(grant, canonical_hash(grant))
     trust = Ed25519TrustStore.generate(_DEMO_KEY_KINDS)

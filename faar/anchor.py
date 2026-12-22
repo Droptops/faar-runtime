@@ -23,6 +23,7 @@ consumption exactly like a regression.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import tempfile
@@ -34,8 +35,13 @@ from typing import Iterator, Protocol
 
 try:  # POSIX advisory locks make the file anchor safe across processes.
     import fcntl
-except ImportError:  # pragma: no cover - non-POSIX platforms fall back to the thread lock
+except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None  # type: ignore[assignment]
 
 
 class AuthorityRegression(RuntimeError):
@@ -146,9 +152,8 @@ class FileAuthorityAnchor:
     @contextmanager
     def _exclusive(self) -> Iterator[None]:
         with self._lock:
-            if fcntl is None:  # pragma: no cover - non-POSIX
-                yield
-                return
+            if fcntl is None and msvcrt is None:
+                raise AnchorUnavailable("no supported inter-process anchor lock")
             try:
                 fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
             except OSError as exc:
@@ -157,9 +162,15 @@ class FileAuthorityAnchor:
                 deadline = time.monotonic() + self.lock_timeout_seconds
                 while True:
                     try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        if fcntl is not None:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        else:
+                            os.lseek(fd, 0, os.SEEK_SET)
+                            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                         break
-                    except BlockingIOError:
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                            raise AnchorUnavailable(f"cannot acquire anchor lock {self._lock_path}: {exc}") from exc
                         if time.monotonic() >= deadline:
                             raise AnchorUnavailable(
                                 f"anchor lock {self._lock_path} not acquired within {self.lock_timeout_seconds}s"
@@ -168,7 +179,14 @@ class FileAuthorityAnchor:
                 try:
                     yield
                 finally:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    try:
+                        if fcntl is not None:
+                            fcntl.flock(fd, fcntl.LOCK_UN)
+                        else:
+                            os.lseek(fd, 0, os.SEEK_SET)
+                            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    except OSError as exc:
+                        raise AnchorUnavailable(f"cannot release anchor lock {self._lock_path}: {exc}") from exc
             finally:
                 os.close(fd)
 
