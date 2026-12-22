@@ -1,10 +1,12 @@
 """Approval regression tests use only the simulated gateway and ephemeral SQLite."""
+import sqlite3
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 
 from faar.adapters import MockMode
-from faar.canonical import canonical_hash
+from faar.canonical import canonical_hash, canonical_json
 from faar.models import IntentState
 from faar.store import ApprovalConflict, GrantConflict, SQLiteIntentStore
 from support import Clock, AUTH, NOW, PRINCIPAL, attest_pair, build_mock_runtime, grant, intent, risk, temp_path, trust
@@ -103,6 +105,20 @@ class AttemptApprovalTests(unittest.TestCase):
             self.db.provision_grant(newer, canonical_hash(newer))
         self.db.provision_grant(newer, canonical_hash(newer), require_approval=True)
 
+    def test_legacy_grant_provision_inherits_approval(self):
+        self.g = replace(self.g, version=2)
+        self.i = replace(self.i, grant_version=2)
+        # A client using the original grants schema has no policy argument.
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO grants(grant_id,version,principal_id,grant_hash,grant_json,"
+                "runtime_status,runtime_epoch,fence_counter,provisioned_at) VALUES(?,?,?,?,?,?,1,0,?)",
+                (self.g.grant_id, self.g.version, self.g.principal_id, canonical_hash(self.g),
+                 canonical_json(self.g), self.g.status.value, NOW.isoformat()),
+            )
+        self.assert_blocked()
+        self.db.provision_grant(self.g, canonical_hash(self.g), require_approval=True)
+
     def test_retry_requires_new_approval(self):
         self.retry_case(approve_retry=False)
 
@@ -136,7 +152,6 @@ class AttemptApprovalTests(unittest.TestCase):
 
     def test_database_rejects_legacy_permit_write_without_claim(self):
         # Simulate a client without approval support using the old INSERT.
-        import sqlite3
         with sqlite3.connect(self.path) as conn:
             try:
                 with self.assertRaisesRegex(sqlite3.IntegrityError, "PERMIT_APPROVAL_REQUIRED"):

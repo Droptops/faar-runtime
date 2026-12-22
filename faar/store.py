@@ -251,6 +251,12 @@ class SQLiteIntentStore:
                 PRIMARY KEY(grant_id, version),
                 FOREIGN KEY(grant_id, version) REFERENCES grants(grant_id, version)
             );
+            CREATE TRIGGER IF NOT EXISTS inherit_grant_approval
+            AFTER INSERT ON grants
+            WHEN EXISTS (SELECT 1 FROM approval_policies WHERE grant_id=NEW.grant_id)
+            BEGIN
+                INSERT INTO approval_policies(grant_id,version) VALUES(NEW.grant_id,NEW.version);
+            END;
             CREATE TABLE IF NOT EXISTS attempt_approvals (
                 approval_id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, version INTEGER NOT NULL,
                 grant_epoch INTEGER NOT NULL, intent_id TEXT NOT NULL, intent_hash TEXT NOT NULL,
@@ -1072,7 +1078,7 @@ class SQLiteIntentStore:
                 elif self._requires_approval_locked(grant) != require_approval:
                     raise GrantConflict("approval policy is immutable for this grant version")
                 if row is None:
-                    if require_approval:
+                    if require_approval and not self._requires_approval_locked(grant):
                         self._conn.execute("INSERT INTO approval_policies(grant_id,version) VALUES(?,?)",
                                            (grant.grant_id, grant.version))
                     # Anchor before commit: authority never exists in the datastore

@@ -25,6 +25,7 @@ ATTACK_CLASSES: dict[str, tuple[str, ...]] = {
     "unapproved permit through retry or older writer": (
         "test_attempt_approval.AttemptApprovalTests.test_database_rejects_legacy_permit_write_without_claim",
         "test_attempt_approval.AttemptApprovalTests.test_upgrade_cannot_remove_approval",
+        "test_attempt_approval.AttemptApprovalTests.test_legacy_grant_provision_inherits_approval",
         "test_attempt_approval.AttemptApprovalTests.test_retry_requires_new_approval",
         "test_attempt_approval.AttemptApprovalTests.test_approval_cannot_expire_inside_permit_window",
     ),
