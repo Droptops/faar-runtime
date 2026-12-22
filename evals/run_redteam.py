@@ -22,6 +22,23 @@ ROOT = Path(__file__).resolve().parents[1]
 TEST_DIR = ROOT / "test"
 
 ATTACK_CLASSES: dict[str, tuple[str, ...]] = {
+    "worker bypass of mandatory oversight": (
+        "test_oversight.OversightTests.test_no_unauthorized_initialization",
+        "test_oversight.OversightTests.test_no_host_imports_or_protected_actions",
+        "test_oversight.OversightTests.test_attenuation_and_mandatory_parent",
+        "test_oversight.OversightTests.test_host_rejects_invalid_delegation_and_mismatched_context",
+    ),
+    "policy replacement and interrupted oversight": (
+        "test_oversight.OversightTests.test_governance_preserves_prior_denial_and_replay_fence",
+        "test_oversight.OversightTests.test_change_during_guest_and_unresolved_execution",
+        "test_oversight.OversightTests.test_ambiguous_effect_requires_matching_reconciliation",
+    ),
+    "forged or misbound human approval callback": (
+        "test_consent_ingress.ConsentIngressTests.test_wrong_identity_and_snapshot_are_rejected",
+        "test_consent_ingress.ConsentIngressTests.test_signature_binds_every_field_and_pinned_key",
+        "test_consent_ingress.ConsentIngressTests.test_expired_and_stale_callbacks_rejected",
+        "test_consent_ingress.ConsentIngressTests.test_valid_issuance_and_replay",
+    ),
     "unapproved permit through retry or older writer": (
         "test_attempt_approval.AttemptApprovalTests.test_database_rejects_legacy_permit_write_without_claim",
         "test_attempt_approval.AttemptApprovalTests.test_upgrade_cannot_remove_approval",

@@ -1,14 +1,26 @@
 # Per-attempt approval for the SQLite reference runtime
 
-A trusted operator can opt in when provisioning a **new** grant version. This is a library interface. The application authenticates the user and the callback, keeps the displayed intent immutable and supplies the values below from that snapshot. Model text, tool payloads and a response to a parameter question cannot call this interface.
+A trusted host provisions a **new** grant version and configures `ApprovalIngress` with the approval service's pinned raw Ed25519 public key and a host-managed mapping from authenticated human identity to principal. The separate service must authenticate the human, display the exact immutable intent and grant, and sign only an affirmative approval. A model response, tool payload, or unsigned callback is not approval. The SQLite store and its low-level `approve_attempt` remain host-only; do not expose either to agents or untrusted callers.
 
 ```python
+from faar.canonical import canonical_hash
+from faar.consent import ApprovalCallback, ApprovalIngress
+
 store.provision_grant(grant, canonical_hash(grant), require_approval=True)
-# Only after the separate approval service authenticates the exact snapshot
-store.approve_attempt(intent, grant, approval_id=callback_nonce,
-                      epoch=displayed_runtime_epoch, attempt=displayed_attempt,
-                      expires_at=approved_until)
+ingress = ApprovalIngress(store, service_public_key_bytes, {"human-alice": intent.principal_id})
+# At request time, retain the exact displayed intent, grant, epoch and attempt.
+# The authenticated service constructs this same callback and signs signing_bytes().
+callback = ApprovalCallback(
+    human_id="human-alice", principal_id=intent.principal_id,
+    intent_hash=canonical_hash(intent), grant_hash=canonical_hash(grant),
+    epoch=displayed_runtime_epoch, attempt=displayed_attempt,
+    approval_id=service_unique_approval_id, expires_at=approved_until,
+)
+# signature_bytes is the 64-byte Ed25519 signature received from the service.
+ingress.approve(callback, signature_bytes, displayed_intent, displayed_grant)
 ```
+
+The service and host must agree on `ApprovalCallback.signing_bytes()` (UTF-8 canonical JSON with the `faar.human-approval.v1` domain), datetime representation and unique approval IDs. Configure the public key and identity mapping through trusted host configuration, never from the callback. Use a trusted clock. The verifier authenticates the service's assertion; it cannot establish that the service actually authenticated a human or displayed the snapshot. Deployments must secure that service, the transport, snapshot storage, key provisioning, rotation and identity mapping. A compromised service key can forge approvals. This interface does not implement key rotation, a callback transport, or human authentication.
 
 The attempt number starts at 1. The runtime epoch comes from the second element of `get_grant_control` when the approval is requested. It differs from the grant version. Never substitute the current epoch or next attempt into an old response. Treat the approval ID as a single-use control-plane identifier. A rejection at issuance ends that attempt safely. Obtain approval before dispatch.
 
@@ -21,4 +33,4 @@ The attempt number starts at 1. The runtime epoch comes from the second element 
 - To invalidate outstanding consent, pause or revoke the grant. The existing permit consumer checks the current grant epoch atomically. There is no independent per-callback cancellation service.
 - Treat SQLite, the policy writer, trusted clocks, approval adapter and existing authority anchor as trusted. Direct database modification, cross-version rollbacks and compromised hosts are outside the test. The PostgreSQL backend rejects opt-in provisioning. No live adapter was added.
 
-Run `python -m unittest discover -s test -p test_attempt_approval.py` and `python -m pytest -q test`. The regression matrix maps the new cases in `evals/run_redteam.py`. On Windows the store uses a non-destructive process wait to check lease ownership, closes failed opens and CLI stores, and uses interprocess file locking for the authority anchor.
+Run `python -m unittest discover -s test -p test_consent_ingress.py` and `python -m unittest discover -s test -p test_attempt_approval.py` and `python -m pytest -q test`. The regression matrix maps the new cases in `evals/run_redteam.py`. On Windows the store uses a non-destructive process wait to check lease ownership, closes failed opens and CLI stores, and uses interprocess file locking for the authority anchor.
