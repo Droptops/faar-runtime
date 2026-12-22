@@ -84,6 +84,19 @@ class AttemptApprovalTests(unittest.TestCase):
             self.approve(approval_id="late")
         self.assert_blocked()
 
+    def test_unused_expired_approval_requires_new_epoch(self):
+        self.approve(expires_at=NOW - timedelta(seconds=1))
+        with self.assertRaises(ApprovalConflict):
+            self.approve(approval_id="replacement")
+        for status in ("PAUSED", "ACTIVE"):
+            self.db.set_grant_status(PRINCIPAL, self.g.grant_id, self.g.version, status)
+        _, epoch, _ = self.db.get_grant_control(PRINCIPAL, self.g.grant_id, self.g.version)
+        with self.assertRaises(ApprovalConflict):
+            self.approve(epoch=epoch)  # Never recycle the old approval ID.
+        self.approve(epoch=epoch, approval_id="fresh")
+        self.assertEqual(self.execute().state, IntentState.FINALIZED)
+        self.assertEqual(self.venue.execute_call_count(self.i.intent_id, principal_id=PRINCIPAL), 1)
+
     def test_revocation_fences_outstanding_approved_permit(self):
         self.approve()
         other = SQLiteIntentStore(self.path)

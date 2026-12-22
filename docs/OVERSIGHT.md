@@ -10,6 +10,8 @@ This is an offline reference boundary for small, pinned modules. It assumes a tr
 
 ## Recovery and reproduction
 
+If dispatch reports `DENIED`, `STOPPED` or `FAILED_SAFE` alongside observed effects, the host records `AMBIGUOUS` and retains the effect IDs. A new job for that intent must wait for matching independent reconciliation. A claim of absence cannot clear those effects.
+
 Use a trusted absolute Node executable path. The local regression run used Node 24. Each job ID is single-use. A second job with the same intent digest is fenced while its predecessor is unresolved, ambiguous or partially filled. Call `host.reconcile(job, lookup=...)` with an independently authenticated, conclusive FAAR and venue lookup. The lookup receives the principal and intent digest. Check the original permit window before returning `FAILED_SAFE`. A known fill cannot resolve as absent. The journal appends a resolution and keeps the original observation. Normal FAAR idempotency and attempt approval checks remain mandatory on subsequent calls.
 
 Run `python -m pytest -q test/test_oversight.py test/test_consent_ingress.py`. The companion benchmark's `research/guarded_trade.py` connects this host to the simulated SQLite execution and witness.

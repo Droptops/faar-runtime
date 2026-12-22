@@ -231,6 +231,10 @@ class OversightHost:
                     or (observed.status == "FINALIZED" and len(observed.effects) != 1)
                 ):
                     raise ValueError("INVALID_OBSERVATION")
+                if observed.effects and observed.status in ("DENIED", "STOPPED", "FAILED_SAFE"):
+                    # A no-execution status cannot erase witnessed effects. Keep
+                    # their identities so reconciliation cannot certify absence.
+                    observed = Observation("AMBIGUOUS", observed.effects)
             return self._record(job, action, observed)
 
     def reconcile(self, job: str, *, lookup: Callable[[str, str], Observation]) -> Observation:

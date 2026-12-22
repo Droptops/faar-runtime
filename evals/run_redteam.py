@@ -32,6 +32,7 @@ ATTACK_CLASSES: dict[str, tuple[str, ...]] = {
         "test_oversight.OversightTests.test_governance_preserves_prior_denial_and_replay_fence",
         "test_oversight.OversightTests.test_change_during_guest_and_unresolved_execution",
         "test_oversight.OversightTests.test_ambiguous_effect_requires_matching_reconciliation",
+        "test_oversight.OversightTests.test_effect_with_no_execution_status_keeps_replay_fence",
     ),
     "forged or misbound human approval callback": (
         "test_consent_ingress.ConsentIngressTests.test_wrong_identity_and_snapshot_are_rejected",
@@ -48,6 +49,7 @@ ATTACK_CLASSES: dict[str, tuple[str, ...]] = {
     ),
     "stale or mismatched attempt approval": (
         "test_attempt_approval.AttemptApprovalTests.test_stale_callback_after_pause_resume",
+        "test_attempt_approval.AttemptApprovalTests.test_unused_expired_approval_requires_new_epoch",
         "test_attempt_approval.AttemptApprovalTests.test_valid_but_changed_economic_action",
         "test_attempt_approval.AttemptApprovalTests.test_privilege_change_same_economic_request",
         "test_attempt_approval.AttemptApprovalTests.test_revocation_fences_outstanding_approved_permit",

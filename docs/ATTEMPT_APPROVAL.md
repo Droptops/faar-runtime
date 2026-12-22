@@ -24,6 +24,8 @@ The service and host must agree on `ApprovalCallback.signing_bytes()` (UTF-8 can
 
 The attempt number starts at 1. The runtime epoch comes from the second element of `get_grant_control` when the approval is requested. It differs from the grant version. Never substitute the current epoch or next attempt into an old response. Treat the approval ID as a single-use control-plane identifier. A rejection at issuance ends that attempt safely. Obtain approval before dispatch.
 
+If an unused approval expires before submission, the host cannot overwrite it in the same epoch. An authorized operator can pause and resume the grant, which invalidates **all** outstanding approvals and permits for that grant version. After checking that no submission occurred, request fresh consent for the same intent and attempt with the new epoch and a new approval ID. Never do this automatically or to skip reconciliation.
+
 ## What changes
 
 - Provisioning fixes the approval requirement. Reopening a SQLite connection keeps it. A SQLite trigger carries the requirement into newly inserted versions of the same grant ID, even when an older client provisions them. Existing versions keep their original policy. Revoke previously issued versions and separate overlapping grants explicitly.

@@ -159,6 +159,29 @@ class OversightTests(unittest.TestCase):
             self.host.reconcile("lost", lookup=lookup)
         self.assertFalse(self.calls)
 
+    def test_effect_with_no_execution_status_keeps_replay_fence(self):
+        guest = module(1)
+        self.host.install([grant(guest)])
+        for status in ("DENIED", "STOPPED", "FAILED_SAFE"):
+            with self.subTest(status=status):
+                observed = self.host.run(
+                    status,
+                    guest,
+                    actor="root",
+                    parent=None,
+                    principal="principal",
+                    intent_digest=INTENT,
+                    dispatch=lambda: Observation(status, ("unexpected",)),
+                )
+                self.assertEqual(observed, Observation("AMBIGUOUS", ("unexpected",)))
+                with self.assertRaisesRegex(ValueError, "RECONCILIATION_REQUIRED"):
+                    self.run_guest(guest, "next")
+                with self.assertRaisesRegex(ValueError, "INCONCLUSIVE_LOOKUP"):
+                    self.host.reconcile(status, lookup=lambda *_: Observation("FAILED_SAFE"))
+                self.host.reconcile(status, lookup=lambda *_: Observation("FINALIZED", ("unexpected",)))
+                self.assertEqual(self.host.history(status)["effects"], ["unexpected"])
+        self.assertFalse(self.calls)
+
     def test_ambiguous_effect_requires_matching_reconciliation(self):
         guest = module(1)
         self.host.install([grant(guest)])
