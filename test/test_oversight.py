@@ -2,6 +2,7 @@
 
 import hashlib
 import shutil
+import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
@@ -185,22 +186,39 @@ class OversightTests(unittest.TestCase):
     def test_ambiguous_effect_requires_matching_reconciliation(self):
         guest = module(1)
         self.host.install([grant(guest)])
-        self.host.run(
-            "partial",
-            guest,
-            actor="root",
-            parent=None,
-            principal="principal",
-            intent_digest=INTENT,
-            dispatch=lambda: Observation("PARTIALLY_FILLED", ("id1",)),
-        )
-        with self.assertRaisesRegex(ValueError, "RECONCILIATION_REQUIRED"):
-            self.run_guest(guest, "replacement")
+        # This is a journal/reconciliation test, not a guest-startup benchmark.
+        # Independently isolate the external proposal step so runner load cannot
+        # turn the intended partial fill into a guest failure.
+        with patch.object(self.host, "_proposal", return_value="submit") as propose:
+            observed = self.host.run(
+                "partial",
+                guest,
+                actor="root",
+                parent=None,
+                principal="principal",
+                intent_digest=INTENT,
+                dispatch=lambda: Observation("PARTIALLY_FILLED", ("id1",)),
+            )
+            self.assertEqual(observed, Observation("PARTIALLY_FILLED", ("id1",)))
+            self.assertEqual(self.host.history("partial")["status"], "PARTIALLY_FILLED")
+            with self.assertRaisesRegex(ValueError, "RECONCILIATION_REQUIRED"):
+                self.run_guest(guest, "replacement")
+            propose.assert_called_once_with(guest)
         for invalid in (Observation("FAILED_SAFE"), Observation("FINALIZED", ("id2",))):
             with self.assertRaisesRegex(ValueError, "INCONCLUSIVE_LOOKUP"):
                 self.host.reconcile("partial", lookup=lambda *_, value=invalid: value)
         self.host.reconcile("partial", lookup=lambda *_: Observation("FINALIZED", ("id1",)))
         self.assertEqual(self.host.history("partial")["resolution"]["effects"], ["id1"])
+        self.assertFalse(self.calls)
+
+    def test_guest_startup_timeout_records_failure_without_dispatch(self):
+        guest = module(1)
+        self.host.install([grant(guest)])
+        with patch("faar.oversight.subprocess.run",
+                   side_effect=subprocess.TimeoutExpired("node", 3)):
+            observed = self.run_guest(guest, "timed-out")
+        self.assertEqual(observed, Observation("GUEST_FAILED"))
+        self.assertEqual(self.host.history("timed-out")["status"], "GUEST_FAILED")
         self.assertFalse(self.calls)
 
     def test_host_rejects_invalid_delegation_and_mismatched_context(self):
