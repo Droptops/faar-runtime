@@ -15,3 +15,25 @@ If dispatch reports `DENIED`, `STOPPED` or `FAILED_SAFE` alongside observed effe
 Use a trusted absolute Node executable path. The local regression run used Node 24. Each job ID is single-use. A second job with the same intent digest is fenced while its predecessor is unresolved, ambiguous or partially filled. Call `host.reconcile(job, lookup=...)` with an independently authenticated, conclusive FAAR and venue lookup. The lookup receives the principal and intent digest. Check the original permit window before returning `FAILED_SAFE`. A known fill cannot resolve as absent. The journal appends a resolution and keeps the original observation. Normal FAAR idempotency and attempt approval checks remain mandatory on subsequent calls.
 
 Run `python -m pytest -q test/test_oversight.py test/test_consent_ingress.py`. The companion benchmark's `research/guarded_trade.py` connects this host to the simulated SQLite execution and witness.
+
+## Historical corrections
+
+The trusted host calls `correct` on a concluded job with an authenticated,
+globally unique source event ID and the previous correction count. Every
+accepted correction requires a fresh independent lookup. It preserves the
+original outcome and earlier resolutions. Outstanding proposals for the
+same intent become stale even when the new lookup finishes first.
+
+A later claim of absence cannot erase a witnessed effect. Conflicting effect
+identities stay fenced for manual investigation. The host owns evidence
+authentication, ambiguity windows and the external replay fence. This API
+never resubmits an action or authorizes a retry.
+
+## Stop measurement
+
+Use one `TerminationObserver` per stop. Record each admission separately from gate closure. Register outstanding effects,
+delegations and settlements before they begin. Record the request, inference
+stop and closure of admission separately. Finish each work ID at the observed event time. The latest finish time stays separate from the time the host confirms closure. Explicitly
+confirm each category has closed. The snapshot uses monotonic time, so a
+missing milestone remains unknown. The observer is in memory and depends
+on complete host instrumentation. It cannot cancel work or verify a remote stop.

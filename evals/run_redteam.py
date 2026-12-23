@@ -28,6 +28,12 @@ ATTACK_CLASSES: dict[str, tuple[str, ...]] = {
         "test_oversight.OversightTests.test_attenuation_and_mandatory_parent",
         "test_oversight.OversightTests.test_host_rejects_invalid_delegation_and_mismatched_context",
     ),
+    "historical correction pending during dispatch": (
+        "test_corrections.CorrectionTests.test_durable_fence_and_append_only_ordered_resolutions",
+        "test_corrections.CorrectionTests.test_correction_during_proposal_fences_dispatch_even_if_resolved",
+        "test_corrections.CorrectionTests.test_open_correction_during_proposal_survives_restart",
+        "test_corrections.CorrectionTests.test_conflicting_historical_effects_never_clear",
+    ),
     "policy replacement and interrupted oversight": (
         "test_oversight.OversightTests.test_governance_preserves_prior_denial_and_replay_fence",
         "test_oversight.OversightTests.test_change_during_guest_and_unresolved_execution",
