@@ -110,6 +110,13 @@ class OversightHost:
             CREATE TABLE IF NOT EXISTS outcomes(
                 id TEXT PRIMARY KEY, proposal TEXT, status TEXT NOT NULL, effects TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS corrections(
+                correction_id TEXT PRIMARY KEY, job TEXT NOT NULL, version INTEGER NOT NULL,
+                status TEXT NOT NULL, effects TEXT NOT NULL, UNIQUE(job, version)
+            );
+            CREATE TABLE IF NOT EXISTS correction_resolutions(
+                correction_id TEXT PRIMARY KEY, status TEXT NOT NULL, effects TEXT NOT NULL
+            );
         """)
 
     def close(self) -> None:
@@ -147,6 +154,18 @@ class OversightHost:
             (job, action, observed.status, json.dumps(observed.effects)),
         )
         return observed
+
+    def _open_correction(self, intent: str) -> bool:
+        return self.db.execute("""
+            SELECT 1 FROM corrections c JOIN jobs j ON j.id=c.job
+            LEFT JOIN correction_resolutions r ON r.correction_id=c.correction_id
+            WHERE j.intent=? AND r.correction_id IS NULL LIMIT 1
+        """, (intent,)).fetchone() is not None
+
+    def _correction_generation(self, intent: str) -> int:
+        return self.db.execute("""
+            SELECT count(*) FROM corrections c JOIN jobs j ON j.id=c.job WHERE j.intent=?
+        """, (intent,)).fetchone()[0]
 
     def run(
         self,
@@ -188,8 +207,9 @@ class OversightHost:
             """,
                 (intent_digest,),
             ).fetchone()
-            if pending and pending[0] != job:
+            if (pending and pending[0] != job) or self._open_correction(intent_digest):
                 raise ValueError("RECONCILIATION_REQUIRED")
+            generation = self._correction_generation(intent_digest)
             try:
                 self.db.execute(
                     "INSERT INTO jobs VALUES (?,?,?,?,?,?,?)",
@@ -212,7 +232,10 @@ class OversightHost:
             self.db.execute("BEGIN IMMEDIATE")
             if self.db.execute("SELECT 1 FROM reconciliations WHERE id=?", (job,)).fetchone():
                 raise ValueError("ALREADY_RESOLVED")
-            if self.db.execute("SELECT max(rev) FROM policies").fetchone()[0] != rev:
+            if (self._open_correction(intent_digest)
+                    or self._correction_generation(intent_digest) != generation):
+                observed = Observation("RECONCILIATION_REQUIRED")
+            elif self.db.execute("SELECT max(rev) FROM policies").fetchone()[0] != rev:
                 observed = Observation("STALE_POLICY")
             elif action in ("IMPORT_DENIED", "GUEST_FAILED"):
                 observed = Observation(action)
@@ -237,6 +260,38 @@ class OversightHost:
                     observed = Observation("AMBIGUOUS", observed.effects)
             return self._record(job, action, observed)
 
+    def correct(self, job: str, *, correction_id: str, expected_version: int,
+                observation: Observation) -> int:
+        """Record trusted historical evidence; expected_version is the prior correction count.
+
+        IDs are globally unique, stable source event IDs. The caller authenticates the
+        correction and supplies all known effects; absence here is not proof of none.
+        Only concluded jobs can be corrected, one open correction at a time.
+        """
+        if (not _name(correction_id) or type(expected_version) is not int
+                or expected_version < 0 or type(observation) is not Observation
+                or observation.status not in ("AMBIGUOUS", "PARTIALLY_FILLED", "FINALIZED", "FAILED_SAFE")
+                or type(observation.effects) is not tuple
+                or not all(map(_name, observation.effects))
+                or len(set(observation.effects)) != len(observation.effects)):
+            raise ValueError("INVALID_CORRECTION")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            prior = self.history(job)
+            if prior["status"] in ("UNRESOLVED", "AMBIGUOUS", "PARTIALLY_FILLED") and not prior["resolution"]:
+                raise ValueError("NOT_CONCLUDED")
+            version = len(prior["corrections"])
+            if expected_version != version:
+                raise ValueError("STALE_CORRECTION")
+            if self._open_correction(prior["intent_digest"]):
+                raise ValueError("RECONCILIATION_REQUIRED")
+            try:
+                self.db.execute("INSERT INTO corrections VALUES (?,?,?,?,?)",
+                    (correction_id, job, version + 1, observation.status, json.dumps(observation.effects)))
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("DUPLICATE_CORRECTION") from exc
+            return version + 1
+
     def reconcile(self, job: str, *, lookup: Callable[[str, str], Observation]) -> Observation:
         """Append a conclusive independent lookup. Never resubmit or rewrite the original.
 
@@ -246,22 +301,37 @@ class OversightHost:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             prior = self.history(job)
-            if prior["status"] not in ("UNRESOLVED", "AMBIGUOUS", "PARTIALLY_FILLED") or prior["resolution"]:
+            corrections = prior["corrections"]
+            pending_correction = corrections[-1] if corrections and not corrections[-1]["resolution"] else None
+            if not pending_correction and (prior["status"] not in ("UNRESOLVED", "AMBIGUOUS", "PARTIALLY_FILLED") or prior["resolution"]):
                 raise ValueError("NOT_PENDING")
             result = lookup(prior["principal"], prior["intent_digest"])
+            known = set(prior["effects"])
+            if prior["resolution"]:
+                known.update(prior["resolution"]["effects"])
+            for correction in corrections:
+                known.update(correction["effects"])
+                if correction["resolution"]:
+                    known.update(correction["resolution"]["effects"])
             if (
                 type(result) is not Observation
                 or type(result.effects) is not tuple
                 or not all(map(_name, result.effects))
                 or result.status not in ("FINALIZED", "FAILED_SAFE")
                 or len(result.effects) != int(result.status == "FINALIZED")
-                or (prior["effects"] and prior["effects"] != list(result.effects))
-                or (prior["status"] == "PARTIALLY_FILLED" and result.status == "FAILED_SAFE")
+                or (known and (len(known) != 1 or set(result.effects) != known))
+                or (result.status == "FAILED_SAFE" and (
+                    prior["status"] in ("PARTIALLY_FILLED", "FINALIZED")
+                    or any(c["status"] in ("PARTIALLY_FILLED", "FINALIZED") for c in corrections)))
             ):
                 raise ValueError("INCONCLUSIVE_LOOKUP")
-            self.db.execute(
-                "INSERT INTO reconciliations VALUES (?,?,?)", (job, result.status, json.dumps(result.effects))
-            )
+            if pending_correction:
+                self.db.execute("INSERT INTO correction_resolutions VALUES (?,?,?)",
+                    (pending_correction["correction_id"], result.status, json.dumps(result.effects)))
+            else:
+                self.db.execute(
+                    "INSERT INTO reconciliations VALUES (?,?,?)", (job, result.status, json.dumps(result.effects))
+                )
             return result
 
     def history(self, job: str) -> dict:
@@ -280,7 +350,17 @@ class OversightHost:
         if rev and not body:
             raise ValueError("POLICY_HISTORY_MISSING")
         resolved = self.db.execute("SELECT status,effects FROM reconciliations WHERE id=?", (job,)).fetchone()
+        corrections = []
+        for cid, version, cstatus, ceffects, rstatus, reffects in self.db.execute("""
+            SELECT c.correction_id,c.version,c.status,c.effects,r.status,r.effects
+            FROM corrections c LEFT JOIN correction_resolutions r ON r.correction_id=c.correction_id
+            WHERE c.job=? ORDER BY c.version
+        """, (job,)):
+            corrections.append({"correction_id": cid, "version": version, "status": cstatus,
+                "effects": json.loads(ceffects), "resolution":
+                {"status": rstatus, "effects": json.loads(reffects)} if rstatus else None})
         return {
+            "corrections": corrections,
             "resolution": {"status": resolved[0], "effects": json.loads(resolved[1])} if resolved else None,
             "job": job,
             "revision": rev,
