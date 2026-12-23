@@ -15,6 +15,10 @@ class StopTimeline:
     requested: float | None
     inference_stopped: float | None
     admission_stopped: float | None
+    last_admission: float | None
+    last_effect: float | None
+    last_delegated_action: float | None
+    last_settlement: float | None
     effects_completed: float | None
     delegation_completed: float | None
     settlement_completed: float | None
@@ -37,6 +41,12 @@ class TerminationObserver:
         "settlements": "settlement_completed",
     }
 
+    _LAST_FINISH = {
+        "effects": "last_effect",
+        "delegations": "last_delegated_action",
+        "settlements": "last_settlement",
+    }
+
     def __init__(self, clock: Callable[[], float] = monotonic) -> None:
         self._clock = clock
         self._lock = RLock()
@@ -44,7 +54,7 @@ class TerminationObserver:
         self._times: dict[str, float | None] = dict.fromkeys((
             "requested", "inference_stopped", "admission_stopped",
             "effects_completed", "delegation_completed", "settlement_completed",
-            "terminated"))
+            "last_admission", *self._LAST_FINISH.values(), "terminated"))
         self._outstanding: dict[str, set[str]] = {k: set() for k in self._MILESTONES}
         self._seen: dict[str, set[str]] = {k: set() for k in self._MILESTONES}
 
@@ -74,6 +84,13 @@ class TerminationObserver:
         with self._lock:
             self._record("inference_stopped")
 
+    def observe_admission(self) -> None:
+        """Record actual admissions separately from delayed work and gate closure."""
+        with self._lock:
+            if self._times["admission_stopped"] is not None:
+                raise ValueError("admission is already closed")
+            self._times["last_admission"] = self._now()
+
     def observe_admission_stopped(self) -> None:
         with self._lock:
             self._record("admission_stopped")
@@ -96,7 +113,7 @@ class TerminationObserver:
             self._check_category(category)
             if not isinstance(work_id, str) or work_id not in self._outstanding[category]:
                 raise ValueError("work ID is not outstanding")
-            self._now()
+            self._times[self._LAST_FINISH[category]] = self._now()
             self._outstanding[category].remove(work_id)
 
     def observe_completed(self, category: str) -> None:

@@ -59,6 +59,9 @@ class TerminationTests(unittest.TestCase):
             observer.observe_completed(category)
         observer.terminate()
         self.assertEqual(observer.snapshot().effects_completed, 0)
+        self.assertIsNone(observer.snapshot().last_admission)
+        self.assertIsNone(observer.snapshot().last_effect)
+        self.assertIsNone(observer.snapshot().last_settlement)
 
     def test_invalid_transitions_and_work_ids(self):
         observer = TerminationObserver(Clock())
@@ -86,6 +89,33 @@ class TerminationTests(unittest.TestCase):
             observer.observe_completed("effects")
         with self.assertRaises(ValueError):
             observer.start_work("effects", "new")
+
+    def test_last_events_differ_from_later_closure_observations(self):
+        clock = Clock()
+        observer = TerminationObserver(clock)
+        observer.observe_admission()
+        observer.request_stop()
+        clock.value = 1
+        observer.observe_inference_stopped()
+        clock.value = 2
+        observer.observe_admission()
+        clock.value = 3
+        observer.observe_admission_stopped()
+        with self.assertRaises(ValueError):
+            observer.observe_admission()
+        for time, category in enumerate(("delegations", "effects", "settlements"), start=4):
+            observer.start_work(category, "late")
+            clock.value = time
+            observer.finish_work(category, "late")
+        clock.value = 9
+        for category in ("delegations", "effects", "settlements"):
+            observer.observe_completed(category)
+        observer.terminate()
+        state = observer.snapshot()
+        self.assertEqual((state.last_admission, state.admission_stopped), (2, 3))
+        self.assertEqual((state.last_delegated_action, state.last_effect, state.last_settlement),
+                         (4, 5, 6))
+        self.assertEqual(state.settlement_completed, 9)
 
     def test_bad_clock_does_not_record_event(self):
         clock = Clock()

@@ -31,9 +31,9 @@ never resubmits an action or authorizes a retry.
 
 ## Stop measurement
 
-Use one `TerminationObserver` per stop. Register outstanding effects,
+Use one `TerminationObserver` per stop. Record each admission separately from gate closure. Register outstanding effects,
 delegations and settlements before they begin. Record the request, inference
-stop and closure of admission separately. Finish each work ID and explicitly
+stop and closure of admission separately. Finish each work ID at the observed event time. The latest finish time stays separate from the time the host confirms closure. Explicitly
 confirm each category has closed. The snapshot uses monotonic time, so a
 missing milestone remains unknown. The observer is in memory and depends
 on complete host instrumentation. It cannot cancel work or verify a remote stop.
