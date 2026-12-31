@@ -102,6 +102,28 @@ class OversightTests(unittest.TestCase):
         self.assertEqual(self.run_guest(guest, "child-job", "child", "root").effects, ("venue-effect",))
         self.assertEqual(len(self.calls), 1)
 
+    def test_nested_dispatch_requires_full_current_lineage(self):
+        guest = module(1)
+        root = grant(module(0))
+        child = grant(guest, actor="child", parent="root")
+        leaf = grant(guest, actor="leaf", parent="child")
+        self.host.install([root, child, leaf])
+        with patch.object(self.host, "_proposal", return_value="submit") as launch:
+            self.assertEqual(self.run_guest(guest, "detached", "leaf", "child").status, "NOT_ADMITTED")
+            self.assertEqual(self.run_guest(guest, "shortcut", "leaf", "root").status, "NOT_ADMITTED")
+            for n, ancestors in enumerate(((child,), (child, root), (root, child, child),
+                    (replace(root, module_digest=digest(guest)), child),
+                    (replace(root, principal="other"), child),
+                    (replace(root, rights=("inspect",)), child))):
+                result = self.host.run(f"bad-{n}", guest, actor="leaf", parent="child", principal="principal",
+                                       intent_digest=INTENT, dispatch=self.dispatch, ancestors=ancestors)
+                self.assertEqual(result.status, "NOT_ADMITTED")
+            launch.assert_not_called()
+        result = self.host.run("good", guest, actor="leaf", parent="child", principal="principal",
+                               intent_digest=INTENT, dispatch=self.dispatch, ancestors=(root, child))
+        self.assertEqual(result.status, "FINALIZED")
+        self.assertEqual(self.calls, ["called"])
+
     def test_governance_preserves_prior_denial_and_replay_fence(self):
         guest = module(1)
         self.host.install([grant(guest, rights=("inspect",))])
