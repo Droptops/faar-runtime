@@ -90,6 +90,23 @@ def _policy(grants: Sequence[Admission]) -> str:
     return json.dumps({k: asdict(v) for k, v in by_actor.items()}, sort_keys=True)
 
 
+def _matches_ancestors(policy: dict, parent: str | None, ancestors: tuple[Admission, ...] | None) -> bool:
+    """Check the authenticated scheduler path against every installed ancestor."""
+    if ancestors is None:
+        # A root or one hop is already identified in full by actor and parent.
+        return parent is None or (parent in policy and policy[parent]["parent"] is None)
+    if type(ancestors) is not tuple or len(ancestors) > 32:
+        return False
+    for grant in reversed(ancestors):
+        if type(grant) is not Admission or parent is None or grant.actor != parent or parent not in policy:
+            return False
+        saved = policy[parent]
+        if grant != Admission(**{**saved, "rights": tuple(saved["rights"])}):
+            return False
+        parent = saved["parent"]
+    return parent is None
+
+
 class OversightHost:
     """Use one connection per scheduler thread. Only the host can call these methods."""
 
@@ -177,6 +194,7 @@ class OversightHost:
         principal: str,
         intent_digest: str,
         dispatch: Callable[[], Observation],
+        ancestors: tuple[Admission, ...] | None = None,
     ) -> Observation:
         """Run one job. The host must bind dispatch to this exact admitted intent.
 
@@ -197,7 +215,8 @@ class OversightHost:
             rev, body = self.db.execute(
                 "SELECT rev,body FROM policies ORDER BY rev DESC LIMIT 1"
             ).fetchone() or (0, "{}")
-            rule = json.loads(body).get(actor)
+            policy = json.loads(body)
+            rule = policy.get(actor)
             pending = self.db.execute(
                 """
                 SELECT j.id FROM jobs j LEFT JOIN outcomes o ON j.id=o.id
@@ -217,7 +236,7 @@ class OversightHost:
                 )
             except sqlite3.IntegrityError as exc:
                 raise ValueError("JOB_REPLAY") from exc
-            if not rule or (
+            if not rule or not _matches_ancestors(policy, parent, ancestors) or (
                 rule["parent"],
                 rule["principal"],
                 rule["module_digest"],

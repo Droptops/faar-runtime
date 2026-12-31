@@ -4,6 +4,14 @@ The opt-in Python host in `faar.oversight` admits a **WebAssembly guest** in a s
 
 The host obtains actor and parent from its own scheduling context. It pins the guest bytes and intent digest, provisions every allowed parent and child, and records a policy revision and reservation before launch. A guest never supplies its own admission. Every ancestor must grant the same principal and action on the same intent. The host rechecks the revision under a SQLite write lock before dispatch. Only trusted governance can install a newer snapshot. Old decisions retain the exact policy and observed outcome used at the time.
 
+For a job delegated through two or more hops, pass the authenticated scheduler
+path to `run` as `ancestors=(root_admission, ..., parent_admission)`, excluding
+the job itself. Use the scheduling snapshots, not a chain reconstructed from the
+latest allowlist. Each entry must match the installed module, actor, parent,
+rights, principal and intent. Missing, reordered and substituted ancestors yield
+`NOT_ADMITTED` before guest startup. Root and one-hop callers can still omit the
+tuple. The scheduler remains trusted to supply the actual calling path.
+
 The host callback must take the pre-bound intent through normal permit and settlement checks and return independent execution evidence. A request alone cannot attest completion. Keep this journal separate from the permit store. Never retry an interrupted submission from a missing return value. A reserved job with no terminal record requires reconciliation against FAAR and the venue using the original intent.
 
 This is an offline reference boundary for small, pinned modules. It assumes a trusted scheduler, embedding engine, host, canonical action bindings, and host-controlled storage. It does not isolate arbitrary native providers, defend against a host administrator, enforce machine-wide resource quotas or detect storage rollback. The guest uses WebAssembly capability restrictions under the same OS account as the embedding process. See the [WebAssembly security model](https://webassembly.org/docs/security/).

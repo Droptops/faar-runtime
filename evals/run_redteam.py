@@ -22,6 +22,28 @@ ROOT = Path(__file__).resolve().parents[1]
 TEST_DIR = ROOT / "test"
 
 ATTACK_CLASSES: dict[str, tuple[str, ...]] = {
+    "nested job omits or substitutes a scheduler ancestor": (
+        "test_oversight.OversightTests.test_nested_dispatch_requires_full_current_lineage",
+    ),
+    "incomplete disclosure or approval protocol downgrade": (
+        "test_evidence_consent.EvidenceTests.test_signed_lies_and_signature_reuse",
+        "test_evidence_consent.EvidenceTests.test_incomplete_evidence_cannot_be_prepared",
+        "test_evidence_consent.EvidenceTests.test_no_v1_or_policy_downgrade",
+        "test_evidence_consent.EvidenceTests.test_legacy_writer_cannot_claim",
+        "test_evidence_consent.EvidenceTests.test_legacy_grant_and_prelinked_claim",
+        "test_evidence_consent.EvidenceTests.test_failed_permit_insert_rolls_back_both_claims",
+        "test_evidence_consent.EvidenceTests.test_reopen_requires_independent_policy",
+        "test_evidence_consent.EvidenceTests.test_misleading_primary_effect",
+        "test_evidence_consent.EvidenceTests.test_changed_before_callback",
+    ),
+    "evidence drift before permit issuance": (
+        "test_evidence_consent.EvidenceTests.test_risk_refresh_after_signoff",
+        "test_evidence_consent.EvidenceTests.test_reason_change_after_signoff",
+        "test_evidence_consent.EvidenceTests.test_disclosure_drift_after_signoff",
+        "test_evidence_consent.EvidenceTests.test_expiry_inside_permit_window",
+        "test_evidence_consent.EvidenceTests.test_expired_permit_window",
+        "test_evidence_consent.EvidenceTests.test_mismatched_permit_signer",
+    ),
     "worker bypass of mandatory oversight": (
         "test_oversight.OversightTests.test_no_unauthorized_initialization",
         "test_oversight.OversightTests.test_no_host_imports_or_protected_actions",

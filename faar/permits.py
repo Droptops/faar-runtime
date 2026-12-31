@@ -11,6 +11,7 @@ from typing import Mapping
 
 from .attestation import AttestationVerifier, decode_ed25519_signature, encode_ed25519_signature, has_signing_api
 from .canonical import canonical_hash, canonical_json, parse_bounded_decimal
+from .evidence import AttestedContext
 from .gates import evaluate_authority, evaluate_capability, evaluate_risk
 from .store import ApprovalConflict, PermitConflict
 from .models import (
@@ -180,6 +181,8 @@ class PermitControlStore(Protocol):
         *,
         expires_at: datetime | None = None,
         now: datetime | None = None,
+        approval_context: AttestedContext | None = None,
+        permit_signer: str | None = None,
     ) -> None: ...
     def consume_execution_permit(
         self, *, permit_id: str, principal_id: str, grant_id: str, grant_version: int,
@@ -380,6 +383,10 @@ class ConstrainedPermitAuthority:
                 canonical_hash(signed),
                 expires_at=expires_at,
                 now=now,
+                **({
+                    "approval_context": AttestedContext(authority, risk, authority_attestation, risk_attestation),
+                    "permit_signer": signed.signer_id,
+                } if getattr(self.store, "evidence_policy", None) is not None else {}),
             )
         except ApprovalConflict as exc:
             raise PermitIssuanceError(("PERMIT_APPROVAL_REQUIRED",)) from exc
